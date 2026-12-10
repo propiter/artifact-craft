@@ -1,7 +1,7 @@
 ---
 name: artifact-craft
 description: "Use when building or delivering anything visual or interactive — a page, report, dashboard, chart, mockup, landing, game, form, poll, leaderboard, shared list, tracker, small app, AI-powered tool (a chat, a generator, an assistant) or a page that answers from a set of documents (a product, a client, a topic) — or when a result must reach someone as a link. Decides render vs file vs publish, gives pages shared live data, AI and project knowledge without exposing keys, and makes them look designed, not generated."
-version: 1.4.1
+version: 1.4.2
 author: Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]

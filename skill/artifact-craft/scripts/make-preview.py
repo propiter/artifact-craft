@@ -12,6 +12,7 @@ se publica igual, sin vista previa. Degradar bien es parte del contrato.
 """
 import os
 import shutil
+import glob
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,21 @@ def find_browser():
     for path in MAC_PATHS:
         if os.path.exists(path):
             return path
-    return None
+    return playwright_chromium()
+
+
+def playwright_chromium():
+    """El Chromium que baja `playwright install`: suele estar en servidores sin navegador del sistema."""
+    roots = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""), os.path.expanduser("~/.cache/ms-playwright")]
+    found = []
+    for root in filter(None, roots):
+        for exe in glob.glob(os.path.join(root, "chromium-*", "chrome-linux*", "chrome")):
+            try:
+                found.append((int(exe.split("chromium-")[-1].split(os.sep)[0]), exe))
+            except ValueError:
+                continue
+    found = [(v, exe) for v, exe in found if os.access(exe, os.X_OK)]
+    return max(found)[1] if found else None
 
 
 def main():
