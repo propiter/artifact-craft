@@ -1,7 +1,7 @@
 ---
 name: artifact-craft
 description: "Use when building or delivering anything visual or interactive — a page, report, dashboard, chart, mockup, landing, game, form, poll, leaderboard, shared list, tracker, small app, AI-powered tool (a chat, a generator, an assistant) or a page that answers from a set of documents (a product, a client, a topic) — or when a result must reach someone as a link. Decides render vs file vs publish, gives pages shared live data, AI and project knowledge without exposing keys, and makes them look designed, not generated."
-version: 1.4.0
+version: 1.4.1
 author: Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -151,6 +151,19 @@ wl-artifact whoami
 | list / remove | `wl-artifact ls` · `wl-artifact rm <slug>` (kills every link you handed out) |
 | open the gallery | `wl-artifact gallery` (prints a one-time login link) |
 | your local catalog | `wl-artifact catalog` |
+
+#### Tell the person their gallery exists
+
+People do not know the hub keeps a gallery of everything they published, so say it for them:
+
+- **First publish in a conversation:** after the artifact's link, add ONE line offering their
+  gallery ("all your artifacts are in your gallery; want the link?"). If they accept, run
+  `wl-artifact gallery` and hand over the URL.
+- **They ask where their artifacts are, or say the gallery logged them out / asks for a token:** do
+  not explain tokens. Run `wl-artifact gallery` and give the fresh link.
+- **What the link does, in their words:** it works once and for 10 minutes, and opening it keeps
+  them signed in on that browser for 90 days. When that ends, they ask you again for the link.
+- Never paste the account token into the chat to sign them in.
 
 #### Getting in — the team code, or a token
 
