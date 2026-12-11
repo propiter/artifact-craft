@@ -507,6 +507,12 @@ install it with `npx impeccable install` and tell the user), `claude-design` in 
 An artifact is not delivered until it passes this. It is not aspirational: it is the list you check
 before sending the link.
 
+`publish` and `deploy` measure the published page themselves (`check-page.py`, the same check for
+every publisher: a person, an agent, Nova): 390 / 768 / 1366 px for sideways overflow, text under
+11px, JavaScript errors, broken images, a missing viewport or `<title>`. A `revision: N cosas por
+corregir` line is not a note: fix each item and publish again with the SAME slug before handing over
+the link. `revision: bien` is the floor, not the bar: design, data and copy are still yours to judge.
+
 - **Real data, from the source.** If the number lives in a file, an API or a database, it comes from
   there. If it is estimated, say so. No sample figures, no placeholders.
 - **Designed, not dumped.** A chosen direction (`references/design.md`), applied all the way:

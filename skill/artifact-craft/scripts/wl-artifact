@@ -32,6 +32,23 @@
 #   wl-artifact move <artifact> <proyecto|->       mete (o saca) un artifact de un proyecto
 #   publish/deploy ... --project <slug>            publica directo dentro del proyecto
 #
+# ADJUNTOS: los archivos propios de UN artifact (no son de ningun proyecto). La IA de la pagina
+# y Nova responden con ellos (y con lo publico de su proyecto). OJO: los puede preguntar CUALQUIERA
+# que tenga el link del artifact; no adjuntes lo que no quieras que se pueda consultar.
+#   publish|deploy ... --attach <archivo|carpeta>...   sube e indexa; el conjunto dado es el que queda:
+#                                                  cambia lo que cambio, saca lo que ya no esta, y
+#                                                  rechaza lo que tenga credenciales. Va AL FINAL.
+#   publish|deploy ... --attach-none               saca TODOS los adjuntos del artifact
+#   (sin --attach ni --attach-none: se mantienen los adjuntos que ya tenia)
+#   wl-artifact attachments <slug> [--clear]       lista los adjuntos de un artifact (--clear: los saca todos)
+#
+# NOVA: el hub le pone a TODA pagina la asistente flotante "Nova" (responde con la pagina, sus
+# adjuntos y lo publico del proyecto). Se apaga en una pagina solo si no tiene sentido ahi:
+#   publish|deploy ... --no-nova                   sin asistente (se recuerda al republicar)
+#   publish|deploy ... --nova                      la vuelve a prender
+#   (o dentro del html: <meta name="nova" content="off">)
+#   en la pagina: ARTIFACT.nova.open("pregunta")   abre a Nova (para un boton "preguntar")
+#
 # publicar y deploy generan la VISTA PREVIA (1200x630) con un navegador headless y la suben,
 # para que el link se vea al pegarlo. Sin navegador en la maquina, publican igual: --no-thumb
 # lo saltea a proposito.
@@ -51,8 +68,8 @@ HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 find_asset() {
   local n="$1" d
   for d in "$HERE" "${XDG_DATA_HOME:-$HOME/.local/share}/wl-artifact" \
-           "$HOME/.hermes/skills/creative/artifact-craft/scripts" \
-           "$HOME/.hermes/skills/creative/artifact-craft/templates"; do
+           "${HERMES_HOME:-$HOME/.hermes}/skills/creative/artifact-craft/scripts" \
+           "${HERMES_HOME:-$HOME/.hermes}/skills/creative/artifact-craft/templates"; do
     [ -f "$d/$n" ] && { printf '%s' "$d/$n"; return 0; }
   done
   return 1
@@ -60,6 +77,7 @@ find_asset() {
 BUILDER="$(find_asset build-catalog.py || true)"
 TEMPLATE="$(find_asset catalog-template.html || true)"
 PREVIEWER="$(find_asset make-preview.py || true)"
+CHECKER="$(find_asset check-page.py || true)"
 
 die() { printf 'wl-artifact: %s\n' "$*" >&2; exit 1; }
 
@@ -129,6 +147,14 @@ make_preview() {
   [ -s "$2" ]
 }
 
+# Revisa la pagina publicada como la ve la gente (check-page.py): lo mismo para todo el que publica.
+# Informa y no frena: la pagina ya esta arriba y se corrige volviendo a publicar con el mismo slug.
+check_page() {
+  if [ -n "$CHECKER" ]; then python3 "$CHECKER" "$1" || true
+  else printf 'revision: no se hizo (falta check-page.py junto al cliente)\n'
+  fi
+}
+
 # Sube la vista previa que corresponde a $1 (el archivo) para el slug $2.
 #
 # OJO, y esto costo un bug en silencio: NADA de `api ... || true`. `api` termina con `exit`, y un
@@ -179,10 +205,57 @@ cmd_setup() {
   cmd_whoami
 }
 
+# Opciones que publish y deploy comparten (adjuntos y Nova). Deja el resultado en variables globales:
+#   ATTACH_GIVEN (0|1), ATTACH (array), NOVA ("", "0" o "1")
+ATTACH_GIVEN=0; ATTACH=(); NOVA=""
+# Devuelve cuantos argumentos consumio en $PARSED; 1 si no era una de estas opciones.
+parse_shared_opt() {
+  PARSED=0
+  case "$1" in
+    --attach)
+      local n=1; shift
+      while [ $# -gt 0 ]; do
+        case "$1" in -*) break ;; esac
+        [ -n "$1" ] || die "--attach: ruta vacia"
+        ATTACH+=("$1"); n=$((n+1)); shift
+      done
+      [ "$n" -gt 1 ] || die "--attach necesita al menos un archivo o carpeta"
+      ATTACH_GIVEN=1; PARSED=$n ;;
+    --attach-none) ATTACH_GIVEN=1; ATTACH_NONE=1; PARSED=1 ;;
+    --no-nova) NOVA=0; PARSED=1 ;;
+    --nova) NOVA=1; PARSED=1 ;;
+    *) return 1 ;;
+  esac
+}
+ATTACH_NONE=0
+
+# Despues de publicar: deja los adjuntos EXACTAMENTE como se pidio. Si fallan (ej. una credencial en
+# un archivo) la pagina ya esta publicada: se dice claro y el comando sale con error.
+sync_attachments() {
+  local slug="$1"
+  [ "$ATTACH_GIVEN" = 1 ] || return 0
+  kb_py attach-sync "$slug" ${ATTACH[@]+"${ATTACH[@]}"}
+}
+
+# Se valida ANTES de publicar: que un error de uso no deje la pagina a medio hacer.
+check_attach_opts() {
+  [ "$ATTACH_NONE" = 0 ] || [ "${#ATTACH[@]}" -eq 0 ] || die "--attach y --attach-none no van juntos"
+}
+
+# ?project=..&nova=.. segun lo pedido
+publish_query() {
+  local q=""
+  [ -z "$1" ] || q="project=$1"
+  [ -z "$NOVA" ] || q="${q:+$q&}nova=$NOVA"
+  [ -z "$q" ] || printf '?%s' "$q"
+}
+
 cmd_publish() {
   need_token
   local f="" slug="" no_thumb=0 project=""
+  ATTACH_GIVEN=0; ATTACH=(); NOVA=""; ATTACH_NONE=0
   while [ $# -gt 0 ]; do
+    if parse_shared_opt "$@"; then shift "$PARSED"; continue; fi
     case "$1" in
       --no-thumb) no_thumb=1; shift ;;
       --project) project="${2:-}"; [ -n "$project" ] || die "--project necesita el slug del proyecto"; shift 2 ;;
@@ -190,7 +263,8 @@ cmd_publish() {
       *) if [ -z "$f" ]; then f="$1"; elif [ -z "$slug" ]; then slug="$1"; fi; shift ;;
     esac
   done
-  [ -n "$f" ] || die "uso: wl-artifact publish <archivo.html> [slug] [--no-thumb] [--project <slug>]"
+  check_attach_opts
+  [ -n "$f" ] || die "uso: wl-artifact publish <archivo.html> [slug] [--no-thumb] [--project <slug>] [--no-nova] [--attach <archivo|carpeta>... | --attach-none]"
   [ -f "$f" ] || die "no existe el archivo: $f"
   case "$f" in *.html|*.htm) ;; *) die "solo .html (esto publica artifacts, no adjuntos)" ;; esac
   [ -n "$slug" ] || slug="$(slugify "$f")"
@@ -199,7 +273,7 @@ cmd_publish() {
   # El titulo NO se manda: lo lee el servidor del <title> del propio archivo.
   # Mandarlo por header corrompia los acentos (los headers HTTP son latin-1).
   local out
-  out="$(api PUT "/api/v1/artifacts/${slug}${project:+?project=$project}" -H 'Content-Type: text/html' --data-binary "@${f}")"
+  out="$(api PUT "/api/v1/artifacts/${slug}$(publish_query "$project")" -H 'Content-Type: text/html' --data-binary "@${f}")"
   python3 - "$out" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
@@ -212,12 +286,16 @@ if d.get("snapshot_url") and not d.get("unchanged"):
 if not d.get("thumb_url"):
     print("  (sin vista previa: el link se va a ver pelado al pegarlo)")
 PY
+  sync_attachments "$slug"
+  check_page "$(printf '%s' "$out" | jfield url)"
 }
 
 cmd_deploy() {
   need_token
   local dir="" slug="" no_thumb=0 project=""
+  ATTACH_GIVEN=0; ATTACH=(); NOVA=""; ATTACH_NONE=0
   while [ $# -gt 0 ]; do
+    if parse_shared_opt "$@"; then shift "$PARSED"; continue; fi
     case "$1" in
       --no-thumb) no_thumb=1; shift ;;
       --project) project="${2:-}"; [ -n "$project" ] || die "--project necesita el slug del proyecto"; shift 2 ;;
@@ -225,7 +303,8 @@ cmd_deploy() {
       *) if [ -z "$dir" ]; then dir="$1"; elif [ -z "$slug" ]; then slug="$1"; fi; shift ;;
     esac
   done
-  [ -n "$dir" ] || die "uso: wl-artifact deploy <carpeta> [slug] [--no-thumb] [--project <slug>]"
+  check_attach_opts
+  [ -n "$dir" ] || die "uso: wl-artifact deploy <carpeta> [slug] [--no-thumb] [--project <slug>] [--no-nova] [--attach <archivo|carpeta>... | --attach-none]"
   [ -d "$dir" ] || die "no existe la carpeta: $dir"
   [ -f "$dir/index.html" ] || die "la carpeta necesita un index.html en la raiz"
   [ -n "$slug" ] || slug="$(slugify "$(basename "$dir")")"
@@ -237,7 +316,7 @@ cmd_deploy() {
       --exclude='./.versions' --exclude='*.tgz' . ) || die "no pude empaquetar la carpeta"
   printf 'empaquetado: %s (%s)\n' "$dir" "$(du -h "$tmp/app.tgz" | cut -f1)"
   local out
-  out="$(api PUT "/api/v1/apps/${slug}${project:+?project=$project}" -H 'Content-Type: application/gzip' --data-binary "@$tmp/app.tgz")"
+  out="$(api PUT "/api/v1/apps/${slug}$(publish_query "$project")" -H 'Content-Type: application/gzip' --data-binary "@$tmp/app.tgz")"
   rm -rf "$tmp"
   python3 - "$out" <<'PY'
 import json, sys
@@ -247,6 +326,8 @@ print("%s  v%d  %d archivo(s), %.1f KB  %s" % (verb, d["version"], d["files"], d
 if d.get("project"):
     print("  en el proyecto: %s" % d["project"])
 PY
+  sync_attachments "$slug"
+  check_page "$(printf '%s' "$out" | jfield url)"
 }
 
 cmd_join() {
@@ -541,6 +622,8 @@ elif cmd == "docs-add":
     files = []          # (ruta local, ruta dentro del proyecto)
     skipped = []
     for src in sources:
+        if not src.strip():
+            die("--attach: ruta vacia")
         src = os.path.normpath(src)
         if os.path.isdir(src):
             base = alias.strip("/") if alias else os.path.basename(os.path.abspath(src))
@@ -550,6 +633,8 @@ elif cmd == "docs-add":
                     full = os.path.join(root, n)
                     if n.startswith("."):
                         continue
+                    if os.path.islink(full):  # un enlace puede apuntar fuera de la carpeta: no se sube
+                        skipped.append(full); continue
                     if os.path.splitext(n.lower())[1] not in SUPPORTED:
                         skipped.append(full); continue
                     files.append((full, base + "/" + os.path.relpath(full, src).replace(os.sep, "/")))
@@ -643,6 +728,102 @@ elif cmd == "search":
         print("── %s%s  [%s]" % (p["path"], (" › " + p["heading"]) if p["heading"] else "", p["visibility"]))
         print(p["text"].strip()[:700] + "\n")
 
+elif cmd == "attachments":
+    clear = "--clear" in args
+    args = [a for a in args if a != "--clear"]
+    if len(args) != 1:
+        die("uso: wl-artifact attachments <slug> [--clear]")
+    if clear:  # saca TODOS los adjuntos sin volver a publicar la pagina
+        ok(*call("DELETE", "/api/v1/artifacts/%s/attachments" % q(args[0]), {"all": True}))
+        print("%s ya no tiene adjuntos" % args[0])
+        sys.exit(0)
+    d = ok(*call("GET", "/api/v1/artifacts/%s/attachments" % q(args[0])))
+    if not d["attachments"]:
+        print("%s no tiene adjuntos. Se suben con: wl-artifact publish <archivo> %s --attach <archivo|carpeta>..." % (args[0], args[0]))
+    for a in d["attachments"]:
+        print("  %-48s %8d B  %3d pasajes%s" % (a["path"], a["bytes"], a["chunks"], "" if a["semantic"] else "  (solo por palabras)"))
+    if d["attachments"]:
+        print("\naviso: " + d["note"])
+
+elif cmd == "attach-sync":
+    import hashlib
+    slug, sources = args[0], args[1:]
+    files, skipped, seen = [], [], {}
+    for src in sources:
+        if not src.strip():
+            die("--attach: ruta vacia")
+        src = os.path.normpath(src)
+        if os.path.isdir(src):
+            base = os.path.basename(os.path.abspath(src))
+            for root, dirs, names in os.walk(src):
+                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+                for n in sorted(names):
+                    full = os.path.join(root, n)
+                    if n.startswith("."):
+                        continue
+                    if os.path.islink(full):  # un enlace puede apuntar fuera de la carpeta: no se sube
+                        skipped.append(full); continue
+                    if os.path.splitext(n.lower())[1] not in SUPPORTED:
+                        skipped.append(full); continue
+                    files.append((full, base + "/" + os.path.relpath(full, src).replace(os.sep, "/")))
+        elif os.path.isfile(src):
+            if os.path.splitext(src.lower())[1] not in SUPPORTED:
+                skipped.append(src); continue
+            files.append((src, os.path.basename(src)))
+        else:
+            die("no existe: " + src)
+    if sources and not files:
+        die("no hay archivos que se indexen entre los adjuntos (se aceptan: %s); no se toco nada" % " ".join(sorted(SUPPORTED)))
+    for local, path in files:
+        if path in seen:
+            die("dos adjuntos quedarian con la misma ruta '%s' (%s y %s)" % (path, seen[path], local))
+        seen[path] = local
+    remote = {a["path"]: a["sha256"] for a in ok(*call("GET", "/api/v1/artifacts/%s/attachments" % q(slug)))["attachments"]}
+    count = {"created": 0, "updated": 0, "unchanged": 0}
+    rejected, failed = [], []
+    for local, path in files:
+        with open(local, "rb") as f:
+            data = f.read()
+        if remote.get(path) == hashlib.sha256(data).hexdigest():
+            count["unchanged"] += 1
+            continue
+        status, d = call("PUT", "/api/v1/artifacts/%s/attachments?path=%s" % (q(slug), q(path)), raw=data,
+                         ctype="application/octet-stream")
+        if status < 300:
+            count[d["status"]] = count.get(d["status"], 0) + 1
+            print("%s adjunto  %s" % ({"created": "+", "updated": "~", "unchanged": "="}.get(d["status"], "?"), path))
+        elif d.get("error") == "secrets":
+            rejected.append((local, d.get("findings", [])))
+            print("! RECHAZADO %s — tiene credenciales" % path)
+        else:
+            failed.append((local, "%s: %s" % (d.get("error"), d.get("message"))))
+            print("! fallo     %s — %s" % (path, d.get("message", "")))
+    gone = sorted(set(remote) - set(seen))
+    if rejected or failed:
+        print("\nno se saco ningun adjunto viejo: el conjunto no se pudo completar")
+    elif gone:
+        body = {"paths": gone} if sources else {"all": True}
+        ok(*call("DELETE", "/api/v1/artifacts/%s/attachments" % q(slug), body))
+        for g in gone:
+            print("- adjunto  %s (ya no esta en el conjunto)" % g)
+    print("adjuntos de %s: %d nuevos, %d actualizados, %d sin cambios, %d sacados" % (
+        slug, count["created"], count["updated"], count["unchanged"], 0 if (rejected or failed) else len(gone)))
+    if skipped:
+        print("%d archivos salteados por tipo (imagenes, binarios...)" % len(skipped))
+    if files:
+        print("aviso: los adjuntos los puede consultar CUALQUIERA que tenga el link del artifact.")
+    if rejected:
+        print("\nRECHAZADOS por tener algo con forma de credencial (no se subio NADA de ellos):")
+        for local, finds in rejected:
+            print("  %s: %s" % (local, ", ".join("linea %d (%s)" % (f["line"], f["kind"]) for f in finds)))
+        print("Sacales la credencial (y rotala si es real) o deja ese archivo afuera.")
+    if failed:
+        print("\nFALLARON:")
+        for local, msg in failed:
+            print("  %s: %s" % (local, msg))
+    if rejected or failed:
+        sys.exit(1)
+
 elif cmd == "move":
     if len(args) != 2:
         die("uso: wl-artifact move <artifact> <proyecto|->")
@@ -701,6 +882,7 @@ case "${1:-help}" in
   ask|preguntar) shift; kb_py ask "$@" ;;
   search|buscar) shift; kb_py search "$@" ;;
   move|mover) shift; kb_py move "$@" ;;
+  attachments|adjuntos) shift; kb_py attachments "$@" ;;
   help|-h|--help) cmd_help ;;
   *) die "comando desconocido: ${1}. Probá: wl-artifact help" ;;
 esac
