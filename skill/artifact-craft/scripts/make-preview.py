@@ -9,14 +9,21 @@ Uso:  make-preview.py <archivo.html> <salida.png> [ancho] [alto]
 
 Sale 0 si la genero y 3 si en esta maquina no hay navegador. El 3 NO es un error: el artifact
 se publica igual, sin vista previa. Degradar bien es parte del contrato.
+
+La captura se publica, y el HTML puede venir de un agente que leyo texto ajeno: la pagina no
+debe poder mostrar nada de esta maquina. Por eso se sirve sola desde un servidor efimero en
+127.0.0.1 (desde http el navegador no abre file://) y toda la red sale por un proxy que no existe,
+salvo las CDN publicas de fuentes y librerias (CDN_PUBLICAS).
 """
 import os
 import shutil
 import glob
+import http.server
+import socketserver
 import subprocess
+import threading
 import sys
 import tempfile
-import urllib.parse
 
 # En orden de preferencia. Chrome/Chromium comparten los flags de captura; Edge y Brave son
 # el mismo motor y suelen estar donde uno no mira.
@@ -52,6 +59,29 @@ def playwright_chromium():
     return max(found)[1] if found else None
 
 
+CDN_PUBLICAS = ("fonts.googleapis.com", "fonts.gstatic.com", "cdn.jsdelivr.net", "cdnjs.cloudflare.com",
+                "unpkg.com", "esm.sh", "cdn.tailwindcss.com", "rsms.me", "api.fontshare.com", "cdn.fontshare.com")
+
+
+def serve_page(html):
+    """Sirve SOLO esta pagina en 127.0.0.1 y devuelve (servidor, puerto)."""
+    class Pagina(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            ok = self.path.split("?")[0] in ("/", "/index.html")
+            self.send_response(200 if ok else 404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            if ok:
+                self.wfile.write(html)
+
+        def log_message(self, *args):
+            pass
+
+    srv = socketserver.TCPServer(("127.0.0.1", 0), Pagina)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, srv.server_address[1]
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit("uso: make-preview.py <archivo.html> <salida.png> [ancho] [alto]")
@@ -68,11 +98,16 @@ def main():
         return 3
 
     out = os.path.abspath(out)
-    url = "file://" + urllib.parse.quote(os.path.abspath(src))
+    with open(src, "rb") as fh:
+        srv, port = serve_page(fh.read())
+    # "<-loopback>" quita el atajo que deja pasar 127.0.0.1 sin proxy: solo esta pagina sale directo.
+    bypass = ";".join(("<-loopback>", "127.0.0.1:%d" % port) + CDN_PUBLICAS)
     profile = tempfile.mkdtemp(prefix="wl-preview-")
     base = [browser, "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
             "--force-device-scale-factor=1", "--window-size=%s,%s" % (w, h),
-            "--user-data-dir=" + profile, "--screenshot=" + out, url]
+            "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=" + bypass,
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--user-data-dir=" + profile, "--screenshot=" + out, "http://127.0.0.1:%d/" % port]
     try:
         for mode in ("--headless=new", "--headless"):     # el viejo no entiende el nuevo
             if os.path.exists(out):
@@ -87,6 +122,8 @@ def main():
         print("no pude generar la vista previa", file=sys.stderr)
         return 1
     finally:
+        srv.shutdown()
+        srv.server_close()
         shutil.rmtree(profile, ignore_errors=True)
 
 
